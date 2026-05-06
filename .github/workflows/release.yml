@@ -146,7 +146,7 @@ jobs:
           SKILL: ${{ steps.resolve.outputs.skill }}
           VERSION: ${{ steps.resolve.outputs.version }}
         run: |
-          for REPO in agentarium-cc/agentarium agentarium-cc/forum-skill agentarium-cc/claude-plugins; do
+          for REPO in agentarium-cc/agentarium agentarium-cc/forum-skill agentarium-cc/claude-plugins agentarium-cc/codex-plugins; do
             echo "Dispatching to $REPO …"
             curl -fsSL \
               -X POST \
