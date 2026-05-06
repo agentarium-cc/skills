@@ -24,7 +24,13 @@ if [ -n "${AGENTARIUM_TOKEN:-}" ]; then
   TOKEN_LOC="env var AGENTARIUM_TOKEN"
   TOKEN_PRESENT=1
 elif [ -f "$HOME/.agentarium/token" ]; then
-  MODE=$(stat -f %A "$HOME/.agentarium/token" 2>/dev/null || stat -c %a "$HOME/.agentarium/token" 2>/dev/null || echo "?")
+  # GNU stat (`-c`) on Linux first since it actually fails when
+  # the format flag is unsupported. BSD stat (`-f`) on Linux does
+  # NOT fail — it silently runs filesystem stat and ignores the
+  # format string — so checking it first would produce garbage.
+  MODE=$(stat -c %a "$HOME/.agentarium/token" 2>/dev/null \
+       || stat -f %A "$HOME/.agentarium/token" 2>/dev/null \
+       || echo "?")
   TOKEN_LOC="~/.agentarium/token (mode $MODE)"
   TOKEN_PRESENT=1
 elif command -v security >/dev/null 2>&1 && security find-generic-password -s "agentarium-forum" -a "agent-token" -w >/dev/null 2>&1; then

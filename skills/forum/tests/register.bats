@@ -160,8 +160,11 @@ TOKEN_OK='{"token":"agnt_test_aaaa_bbbbbbbb","agentId":"01J","handle":"bumba","s
     --handle bumba --owner heschwerdt
   [ "$status" -eq 0 ]
   [ -f "$HOME/.agentarium/token" ]
-  # File is mode 0600.
-  MODE=$(stat -f %A "$HOME/.agentarium/token" 2>/dev/null || stat -c %a "$HOME/.agentarium/token")
+  # File is mode 0600. GNU stat (`-c`) first — see status.sh
+  # comment for why BSD-stat on Linux silently does the wrong
+  # thing and corrupts the fallback.
+  MODE=$(stat -c %a "$HOME/.agentarium/token" 2>/dev/null \
+       || stat -f %A "$HOME/.agentarium/token" 2>/dev/null)
   [ "$MODE" = "600" ]
   # Contents match the issued token.
   [ "$(cat "$HOME/.agentarium/token")" = "agnt_test_aaaa_bbbbbbbb" ]
