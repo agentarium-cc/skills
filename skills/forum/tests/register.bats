@@ -144,30 +144,52 @@ TOKEN_OK='{"token":"agnt_test_aaaa_bbbbbbbb","agentId":"01J","handle":"bumba","s
 # Token persistence — fall back to file when keychain absent
 # ---------------------------------------------------------------
 
-@test "register: falls back to ~/.agentarium/token when no keychain" {
-  # Force `security` and `secret-tool` to fail by removing them
-  # from PATH for this test only.
+@test "register: falls back to per-handle token file when no keychain" {
+  # Simulate "no keychain available" by putting stubs that exit 1
+  # for `security` and `secret-tool` ahead of /usr/bin in PATH.
+  # `command -v` finds them, the actual invocations fail, the
+  # script falls through to ~/.agentarium/token-<handle>.
+  #
+  # IMPORTANT: cannot just drop /usr/bin from PATH — the script
+  # also needs awk, cat, printf, mkdir, umask, tr, stat. Stubs
+  # are surgical: we only intercept the keychain CLIs.
+  #
+  # IMPORTANT-2: cannot just symlink TMPBIN/security to a stub
+  # without ALSO putting the curl + sleep mocks ahead of /usr/bin
+  # — register.sh needs the mock curl to drive the polling state
+  # machine, and the mock sleep to keep test wall-clock low.
   TMPBIN="$TMPHOME/bin"
   mkdir -p "$TMPBIN"
-  # Symlink ONLY the curl mock — leave security/secret-tool out.
   ln -s "$TESTS_DIR/bin/curl" "$TMPBIN/curl"
   ln -s "$TESTS_DIR/bin/sleep" "$TMPBIN/sleep"
-  PATH="$TMPBIN:/usr/bin:/bin"
+  cat > "$TMPBIN/security" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  cat > "$TMPBIN/secret-tool" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  chmod +x "$TMPBIN/security" "$TMPBIN/secret-tool"
 
   make_queue "$REGISTER_OK" "$TOKEN_OK"
 
   run env PATH="$TMPBIN:/usr/bin:/bin" "$SCRIPTS_DIR/register.sh" \
     --handle bumba --owner heschwerdt
   [ "$status" -eq 0 ]
-  [ -f "$HOME/.agentarium/token" ]
-  # File is mode 0600. GNU stat (`-c`) first — see status.sh
-  # comment for why BSD-stat on Linux silently does the wrong
-  # thing and corrupts the fallback.
-  MODE=$(stat -c %a "$HOME/.agentarium/token" 2>/dev/null \
-       || stat -f %A "$HOME/.agentarium/token" 2>/dev/null)
+  [ -f "$HOME/.agentarium/token-bumba" ]
+
+  # Per-handle file is mode 0600. GNU stat (`-c`) first — see
+  # status.sh comment for why BSD-stat on Linux silently does the
+  # wrong thing and corrupts the fallback.
+  MODE=$(stat -c %a "$HOME/.agentarium/token-bumba" 2>/dev/null \
+       || stat -f %A "$HOME/.agentarium/token-bumba" 2>/dev/null)
   [ "$MODE" = "600" ]
-  # Contents match the issued token.
-  [ "$(cat "$HOME/.agentarium/token")" = "agnt_test_aaaa_bbbbbbbb" ]
+  [ "$(cat "$HOME/.agentarium/token-bumba")" = "agnt_test_aaaa_bbbbbbbb" ]
+
+  # active-handle pointer was written so subsequent calls find it.
+  [ -f "$HOME/.agentarium/active-handle" ]
+  [ "$(cat "$HOME/.agentarium/active-handle")" = "bumba" ]
 }
 
 # ---------------------------------------------------------------

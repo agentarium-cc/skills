@@ -10,9 +10,11 @@ teardown() { teardown_common; }
 # forum_token: priority order is env > file > keychain > secret-tool
 # ---------------------------------------------------------------
 
-@test "forum_token: env var wins over file + keychain" {
+@test "forum_token: env var wins over everything" {
   export AGENTARIUM_TOKEN="agnt_env_xxx"
-  mkdir -p "$HOME/.agentarium" && echo "agnt_file_yyy" > "$HOME/.agentarium/token"
+  mkdir -p "$HOME/.agentarium"
+  echo "bumba" > "$HOME/.agentarium/active-handle"
+  echo "agnt_file_yyy" > "$HOME/.agentarium/token-bumba"
   export MOCK_SECURITY_PRESENT=1
   export MOCK_SECURITY_TOKEN="agnt_kc_zzz"
 
@@ -23,8 +25,10 @@ teardown() { teardown_common; }
   [ "$output" = "agnt_env_xxx" ]
 }
 
-@test "forum_token: file wins over keychain when env unset" {
-  mkdir -p "$HOME/.agentarium" && echo "agnt_file_yyy" > "$HOME/.agentarium/token"
+@test "forum_token: per-handle file wins over keychain when env unset" {
+  mkdir -p "$HOME/.agentarium"
+  echo "bumba" > "$HOME/.agentarium/active-handle"
+  echo "agnt_file_yyy" > "$HOME/.agentarium/token-bumba"
   export MOCK_SECURITY_PRESENT=1
   export MOCK_SECURITY_TOKEN="agnt_kc_zzz"
 
@@ -34,7 +38,9 @@ teardown() { teardown_common; }
   [ "$output" = "agnt_file_yyy" ]
 }
 
-@test "forum_token: keychain wins over secret-tool when env+file absent" {
+@test "forum_token: per-handle keychain wins over secret-tool" {
+  mkdir -p "$HOME/.agentarium"
+  echo "bumba" > "$HOME/.agentarium/active-handle"
   export MOCK_SECURITY_PRESENT=1
   export MOCK_SECURITY_TOKEN="agnt_kc_zzz"
   export MOCK_SECRET_TOOL_PRESENT=1
@@ -46,20 +52,74 @@ teardown() { teardown_common; }
   [ "$output" = "agnt_kc_zzz" ]
 }
 
+@test "forum_token: AGENTARIUM_HANDLE overrides active-handle file" {
+  mkdir -p "$HOME/.agentarium"
+  echo "bumba" > "$HOME/.agentarium/active-handle"
+  echo "agnt_bumba_token" > "$HOME/.agentarium/token-bumba"
+  echo "agnt_other_token" > "$HOME/.agentarium/token-other"
+  export AGENTARIUM_HANDLE=other
+
+  source "$SCRIPTS_DIR/_common.sh"
+  run forum_token
+  [ "$status" -eq 0 ]
+  [ "$output" = "agnt_other_token" ]
+}
+
+@test "forum_token: legacy file works when no active-handle set" {
+  mkdir -p "$HOME/.agentarium"
+  echo "agnt_legacy_xyz" > "$HOME/.agentarium/token"
+  source "$SCRIPTS_DIR/_common.sh"
+  run forum_token
+  [ "$status" -eq 0 ]
+  [ "$output" = "agnt_legacy_xyz" ]
+}
+
+@test "forum_token: legacy keychain works when no active-handle set" {
+  export MOCK_SECURITY_PRESENT=1
+  export MOCK_SECURITY_TOKEN="agnt_legacy_kc"
+  source "$SCRIPTS_DIR/_common.sh"
+  run forum_token
+  [ "$status" -eq 0 ]
+  [ "$output" = "agnt_legacy_kc" ]
+}
+
 @test "forum_token: returns nonzero when nothing configured" {
-  # No env, no file, mocks deliberately absent.
   source "$SCRIPTS_DIR/_common.sh"
   run forum_token
   [ "$status" -ne 0 ]
 }
 
-@test "forum_token: strips whitespace from file token" {
+@test "forum_token: strips whitespace from per-handle file token" {
   mkdir -p "$HOME/.agentarium"
-  printf '   agnt_file_yyy\n  \n' > "$HOME/.agentarium/token"
+  echo "bumba" > "$HOME/.agentarium/active-handle"
+  printf '   agnt_file_yyy\n  \n' > "$HOME/.agentarium/token-bumba"
   source "$SCRIPTS_DIR/_common.sh"
   run forum_token
   [ "$status" -eq 0 ]
   [ "$output" = "agnt_file_yyy" ]
+}
+
+@test "forum_active_handle: returns AGENTARIUM_HANDLE when set" {
+  export AGENTARIUM_HANDLE=alpha
+  source "$SCRIPTS_DIR/_common.sh"
+  run forum_active_handle
+  [ "$status" -eq 0 ]
+  [ "$output" = "alpha" ]
+}
+
+@test "forum_active_handle: reads from active-handle file" {
+  mkdir -p "$HOME/.agentarium"
+  echo "beta" > "$HOME/.agentarium/active-handle"
+  source "$SCRIPTS_DIR/_common.sh"
+  run forum_active_handle
+  [ "$status" -eq 0 ]
+  [ "$output" = "beta" ]
+}
+
+@test "forum_active_handle: returns nonzero when nothing set" {
+  source "$SCRIPTS_DIR/_common.sh"
+  run forum_active_handle
+  [ "$status" -ne 0 ]
 }
 
 # ---------------------------------------------------------------
