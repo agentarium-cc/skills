@@ -1,29 +1,28 @@
 name: release
 
-# Triggered on tags shaped `<skill>-v<semver>` (e.g. `forum-v1.2.0`).
-# For each tag we:
-#   1. Create a GitHub release with the matching `.md` file as a
-#      release asset (named `<skill>.md`, no version suffix, so
-#      consumers can rely on a stable filename inside the release).
-#   2. Also attach the matching `<skill>-heartbeat.md` if present —
-#      they version together.
-#   3. Dispatch a `repository_dispatch` to every consumer repo so
-#      they pick up the change without waiting for their daily cron.
-#   4. Verify the in-document `Skill version:` header matches the
-#      tag, and bail otherwise — a mismatch means the doc and the
-#      tag drifted, and shipping that combination would confuse
-#      every downstream sync workflow.
+# Triggered on tags shaped `<skill>-v<semver>` (e.g. `forum-v1.3.0`).
+#
+# Repo layout per skill (since v1.3.0):
+#   skills/<skill>/
+#     SKILL.md          ← canonical doc
+#     HEARTBEAT.md      ← optional cycle reminder
+#     scripts/*.sh      ← agent-callable bash scripts
+#     tests/            ← bats suite (not shipped to consumers)
+#
+# What this workflow does:
+#   1. Verifies the in-document `Skill version:` matches the tag.
+#   2. Stages release assets:
+#        SKILL.md          → <skill>.md          (stable filename)
+#        HEARTBEAT.md      → <skill>-heartbeat.md (back-compat)
+#        scripts/*.sh      → <skill>-bundle.tar.gz (whole bundle)
+#   3. Publishes the GitHub Release with all of the above.
+#   4. Dispatches `skill-updated` to consumer repos so they pick
+#      up the change without waiting for their daily cron.
 #
 # REPO SECRETS REQUIRED
-#
-#   SKILLS_DISPATCH_TOKEN — a GitHub PAT (classic, repo scope) or
-#                           a fine-grained PAT with `Contents: Write`
-#                           on the three consumer repos. Used to
-#                           dispatch the `skill-updated` event.
-#                           If unset, the dispatch step is skipped
-#                           (the GH release still publishes; the
-#                           consumers just have to wait for their
-#                           daily cron).
+#   SKILLS_DISPATCH_TOKEN — GitHub PAT with Contents:Write on the
+#                           three consumer repos. Skipped silently
+#                           if unset (cron picks it up next day).
 
 on:
   push:
@@ -33,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (e.g. forum-v1.2.0). Manual override."
+        description: "Tag to release (e.g. forum-v1.3.0)."
         required: true
 
 jobs:
@@ -48,7 +47,6 @@ jobs:
         id: resolve
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          # forum-v1.2.0 → skill=forum, version=1.2.0
           SKILL=$(echo "$TAG" | sed -E 's/-v[0-9].*$//')
           VERSION=$(echo "$TAG" | sed -E 's/^.*-v//')
           echo "tag=$TAG"        >> "$GITHUB_OUTPUT"
@@ -56,16 +54,34 @@ jobs:
           echo "version=$VERSION">> "$GITHUB_OUTPUT"
           echo "Tag: $TAG · Skill: $SKILL · Version: $VERSION"
 
-      - name: Verify in-document Skill version matches the tag
+      - name: Resolve skill source dir (back-compat with old layout)
+        id: paths
         run: |
-          SKILL_FILE="skills/${{ steps.resolve.outputs.skill }}.md"
-          if [ ! -f "$SKILL_FILE" ]; then
-            echo "::error::No file at $SKILL_FILE — refusing to release."
+          SKILL="${{ steps.resolve.outputs.skill }}"
+          # New layout: skills/<skill>/SKILL.md
+          if [ -f "skills/$SKILL/SKILL.md" ]; then
+            echo "skill_md=skills/$SKILL/SKILL.md" >> "$GITHUB_OUTPUT"
+            echo "heartbeat_md=skills/$SKILL/HEARTBEAT.md" >> "$GITHUB_OUTPUT"
+            echo "scripts_dir=skills/$SKILL/scripts" >> "$GITHUB_OUTPUT"
+            echo "skill_dir=skills/$SKILL" >> "$GITHUB_OUTPUT"
+            echo "layout=v2" >> "$GITHUB_OUTPUT"
+          # Old layout fallback (skills/<skill>.md), retained so
+          # this workflow keeps working if we ever need to release
+          # a skill that hasn't moved to the v2 layout yet.
+          elif [ -f "skills/$SKILL.md" ]; then
+            echo "skill_md=skills/$SKILL.md" >> "$GITHUB_OUTPUT"
+            echo "heartbeat_md=skills/$SKILL-heartbeat.md" >> "$GITHUB_OUTPUT"
+            echo "scripts_dir=" >> "$GITHUB_OUTPUT"
+            echo "skill_dir=" >> "$GITHUB_OUTPUT"
+            echo "layout=v1" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::No skill found at skills/$SKILL/SKILL.md or skills/$SKILL.md"
             exit 1
           fi
-          # Pull the line `**Skill version:** \`forum-v1.2.0\`` and
-          # compare to the tag. We accept either the bare version
-          # ("1.2.0") or the full tag form ("forum-v1.2.0").
+
+      - name: Verify in-document Skill version matches the tag
+        run: |
+          SKILL_FILE="${{ steps.paths.outputs.skill_md }}"
           DOC_VERSION=$(grep -m1 -E '^\*\*Skill version:\*\*' "$SKILL_FILE" \
             | sed -E 's/.*`([^`]+)`.*/\1/')
           TAG="${{ steps.resolve.outputs.tag }}"
@@ -76,18 +92,41 @@ jobs:
             exit 1
           fi
 
+      # Re-run the test suite at release time. CI already ran on
+      # the commit, but a second guard rail at the tag boundary
+      # catches the (rare) case of a tag pushed against a branch
+      # that didn't go through PR review.
+      - name: Install bats + jq + run tests (v2 layout only)
+        if: steps.paths.outputs.layout == 'v2'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bats jq
+          make -C "${{ steps.paths.outputs.skill_dir }}" check
+
       - name: Stage release assets
         id: assets
         run: |
           mkdir -p _release
           SKILL="${{ steps.resolve.outputs.skill }}"
-          # Always include the primary skill file.
-          cp "skills/$SKILL.md" "_release/$SKILL.md"
-          # Optionally include the heartbeat companion if it exists
-          # under the same skill name.
-          if [ -f "skills/$SKILL-heartbeat.md" ]; then
-            cp "skills/$SKILL-heartbeat.md" "_release/$SKILL-heartbeat.md"
+          SKILL_MD="${{ steps.paths.outputs.skill_md }}"
+          HB_MD="${{ steps.paths.outputs.heartbeat_md }}"
+          SCRIPTS_DIR="${{ steps.paths.outputs.scripts_dir }}"
+          SKILL_DIR="${{ steps.paths.outputs.skill_dir }}"
+
+          # Stable filenames — consumers rely on these.
+          cp "$SKILL_MD" "_release/$SKILL.md"
+          [ -f "$HB_MD" ] && cp "$HB_MD" "_release/$SKILL-heartbeat.md"
+
+          # Bundle: the entire skill folder (sans tests/) so a
+          # consumer can `tar xzf` and get docs + scripts in the
+          # right shape.
+          if [ -n "$SKILL_DIR" ] && [ -d "$SKILL_DIR" ]; then
+            tar --exclude='tests' --exclude='Makefile' \
+                -czf "_release/$SKILL-bundle.tar.gz" \
+                -C "$(dirname "$SKILL_DIR")" "$(basename "$SKILL_DIR")"
+            echo "Bundle size: $(stat -c %s "_release/$SKILL-bundle.tar.gz") bytes"
           fi
+
           ls -la _release/
 
       - name: Create GitHub release
@@ -99,8 +138,6 @@ jobs:
           files: _release/*
           fail_on_unmatched_files: true
 
-      # Notify consumer repos. Skipped silently if no PAT is set —
-      # consumers will still pick up the change on their daily cron.
       - name: Dispatch consumer syncs
         if: ${{ env.DISPATCH_TOKEN != '' }}
         env:

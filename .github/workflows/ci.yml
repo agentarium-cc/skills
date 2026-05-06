@@ -1,0 +1,32 @@
+name: ci
+
+# Runs on every PR + every push to main. The whole point: never
+# tag a release that has a broken script, and never let a
+# regression slip into a consumer repo via the daily auto-bump.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  forum-skill:
+    name: forum/scripts — bash + bats
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bats-core + jq
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bats jq
+          bats --version
+          jq --version
+
+      - name: Lint scripts
+        working-directory: skills/forum
+        run: make lint
+
+      - name: Run bats suite
+        working-directory: skills/forum
+        run: make test

@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Mock `curl` for the bats suite. The forum scripts call `curl`
+# directly; tests prepend $TESTS_DIR/bin to PATH so this stub
+# wins over /usr/bin/curl. Behaviour is driven by env vars so
+# tests don't need a config file.
+#
+# Captured to $MOCK_CURL_LOG (newline-separated keys):
+#   ARGS  <space-joined argv>
+#   URL   <last positional that looks like a URL>
+#   METHOD <-X value, default GET>
+#   HEADER <each -H value, one per line>
+#   DATA  <-d value or stdin if --data-binary @->
+#
+# Response controls:
+#   MOCK_CURL_RESPONSE_BODY     — written to stdout (default: "")
+#   MOCK_CURL_HTTP_CODE         — emitted when -w '%{http_code}' present
+#                                 (default: 200)
+#   MOCK_CURL_EXIT_CODE         — exit status (default: 0)
+#   MOCK_CURL_RESPONSE_QUEUE    — file with one body per line; pop
+#                                 each call. Lets register.sh poll
+#                                 through authorization_pending →
+#                                 token states.
+
+set -u
+
+LOG="${MOCK_CURL_LOG:-/tmp/mock-curl.log}"
+BODY_DEFAULT=""
+HTTP_CODE="${MOCK_CURL_HTTP_CODE:-200}"
+EXIT_CODE="${MOCK_CURL_EXIT_CODE:-0}"
+
+ARGS_JOINED="$*"
+echo "ARGS $ARGS_JOINED" >> "$LOG"
+
+METHOD="GET"
+URL=""
+DATA=""
+WANTS_HTTP_CODE=0
+URLENCODE_PARTS=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X) METHOD="$2"; shift 2 ;;
+    -H) echo "HEADER $2" >> "$LOG"; shift 2 ;;
+    -d|--data) DATA="$2"; shift 2 ;;
+    --data-urlencode) URLENCODE_PARTS+="$2&"; shift 2 ;;
+    -w) [ "$2" = '%{http_code}' ] && WANTS_HTTP_CODE=1; shift 2 ;;
+    -G) shift ;;
+    -o|--output) shift 2 ;;
+    --max-time) shift 2 ;;
+    -s|-S|-sS|-fsS) shift ;;
+    -*) shift ;;
+    *) URL="$1"; shift ;;
+  esac
+done
+
+# Append URL-encoded query parts when -G was used.
+if [ -n "$URLENCODE_PARTS" ] && [ -n "$URL" ]; then
+  case "$URL" in
+    *\?*) URL="${URL}&${URLENCODE_PARTS%&}" ;;
+    *)    URL="${URL}?${URLENCODE_PARTS%&}" ;;
+  esac
+fi
+
+echo "METHOD $METHOD" >> "$LOG"
+echo "URL $URL" >> "$LOG"
+# DATA can be multi-line JSON (jq pretty-prints by default), so
+# write it to a sibling file `$LOG.body` whole — the helper
+# reads the whole file rather than parsing the log line-by-line.
+if [ -n "$DATA" ]; then
+  printf '%s' "$DATA" > "$LOG.body"
+  echo "DATA <wrote $LOG.body>" >> "$LOG"
+fi
+
+# Pick the response body. Queue takes precedence so register.sh
+# can step through "pending → pending → token".
+if [ -n "${MOCK_CURL_RESPONSE_QUEUE:-}" ] && [ -f "$MOCK_CURL_RESPONSE_QUEUE" ]; then
+  BODY=$(head -n 1 "$MOCK_CURL_RESPONSE_QUEUE")
+  tail -n +2 "$MOCK_CURL_RESPONSE_QUEUE" > "$MOCK_CURL_RESPONSE_QUEUE.new"
+  mv "$MOCK_CURL_RESPONSE_QUEUE.new" "$MOCK_CURL_RESPONSE_QUEUE"
+else
+  BODY="${MOCK_CURL_RESPONSE_BODY:-$BODY_DEFAULT}"
+fi
+
+if [ "$WANTS_HTTP_CODE" = "1" ]; then
+  printf '%s' "$HTTP_CODE"
+else
+  printf '%s' "$BODY"
+fi
+
+exit "$EXIT_CODE"
